@@ -26,19 +26,51 @@ jobs:
       - name: Restore signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          CONFIGURED_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "Missing secret KEYSTORE_BASE64 - add the 4 signing secrets (see signing-secrets.txt)."
+            echo "::error::Missing secret KEYSTORE_BASE64."
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          if [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Missing secret KEYSTORE_PASSWORD."
+            exit 1
+          fi
+          if [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing secret KEY_PASSWORD."
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+          echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_PATH"
+
+          if ! keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASSWORD" >/tmp/keystore-list.txt 2>&1; then
+            echo "::error::The keystore cannot be opened. Check KEYSTORE_BASE64 and KEYSTORE_PASSWORD."
+            exit 1
+          fi
+
+          KEY_ALIAS=""
+          if [ -n "$CONFIGURED_KEY_ALIAS" ]; then
+            if grep -F -q "Alias name: $CONFIGURED_KEY_ALIAS" /tmp/keystore-list.txt; then
+              KEY_ALIAS="$CONFIGURED_KEY_ALIAS"
+            fi
+          fi
+          if [ -z "$KEY_ALIAS" ]; then
+            KEY_ALIAS="$(awk -F': ' 'tolower($1) ~ /alias name$/ { print $2; exit }' /tmp/keystore-list.txt)"
+          fi
+          if [ -z "$KEY_ALIAS" ]; then
+            echo "::error::The keystore contains no usable key alias."
+            exit 1
+          fi
+
           echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --stacktrace

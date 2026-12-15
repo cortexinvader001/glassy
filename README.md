@@ -76,7 +76,7 @@ app/src/main/java/com/glass/launcher/
 
 **Android Studio:** open the folder, let Gradle sync (JDK 17), then *Build → Build APK(s)*.
 
-**GitHub Actions:** every push builds a signed release APK and publishes it as a Release (`v1.0.<build number>`, file `GlassLauncher.apk`). Add four repository secrets under *Settings → Secrets and variables → Actions*: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`. The version code is the build number, so updates always install over older versions.
+**GitHub Actions:** every push builds a signed release APK and publishes it as a Release (`v1.0.<build number>`, file `GlassLauncher.apk`). Add the repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, and `KEY_PASSWORD` under *Settings → Secrets and variables → Actions*. `KEY_ALIAS` is optional; the workflow uses the configured alias when present and otherwise detects the alias in the keystore. The version code is the build number, so updates always install over older versions.
 
 ## Notes
 
