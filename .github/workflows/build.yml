@@ -1,87 +1,107 @@
-name: Build APK
+
+name: Build Glass Launcher APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
-  contents: write   # to publish the release
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      VERSION_CODE: ${{ github.run_number }}
-    steps:
-      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v5
+    env:
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Restore signing key
+      - name: Restore signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          CONFIGURED_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::Missing secret KEYSTORE_BASE64."
-            exit 1
-          fi
-          if [ -z "$KEYSTORE_PASSWORD" ]; then
-            echo "::error::Missing secret KEYSTORE_PASSWORD."
-            exit 1
-          fi
-          if [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Missing secret KEY_PASSWORD."
-            exit 1
-          fi
+          set -euo pipefail
 
-          KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
-          echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_PATH"
-
-          if ! keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASSWORD" >/tmp/keystore-list.txt 2>&1; then
-            echo "::error::The keystore cannot be opened. Check KEYSTORE_BASE64 and KEYSTORE_PASSWORD."
-            exit 1
-          fi
-
-          KEY_ALIAS=""
-          if [ -n "$CONFIGURED_KEY_ALIAS" ]; then
-            if grep -F -q "Alias name: $CONFIGURED_KEY_ALIAS" /tmp/keystore-list.txt; then
-              KEY_ALIAS="$CONFIGURED_KEY_ALIAS"
+          for SECRET in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
+            if [ -z "${!SECRET:-}" ]; then
+              echo "::error::Missing secret: $SECRET"
+              exit 1
             fi
-          fi
-          if [ -z "$KEY_ALIAS" ]; then
-            KEY_ALIAS="$(awk -F': ' 'tolower($1) ~ /alias name$/ { print $2; exit }' /tmp/keystore-list.txt)"
-          fi
-          if [ -z "$KEY_ALIAS" ]; then
-            echo "::error::The keystore contains no usable key alias."
+          done
+
+          KEYSTORE_PATH="$RUNNER_TEMP/glass-launcher-v2.jks"
+
+          printf '%s' "$KEYSTORE_BASE64" |
+            tr -d '[:space:]' |
+            base64 --decode > "$KEYSTORE_PATH"
+
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::Keystore file is empty."
             exit 1
           fi
 
-          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-          echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          echo "[+] Keystore restored."
+          file "$KEYSTORE_PATH"
+
+          if ! keytool -list \
+            -keystore "$KEYSTORE_PATH" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::Keystore validation failed. Check Base64, password and alias."
+            exit 1
+          fi
+
+          echo "[+] Keystore validated successfully."
+
+          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --stacktrace
+          ./gradlew clean assembleRelease --stacktrace
 
-      - name: Publish release
+      - name: Verify APK signature
+        run: |
+          APK="app/build/outputs/apk/release/app-release.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "::error::APK not found."
+            exit 1
+          fi
+
+          apksigner verify --verbose --print-certs "$APK"
+
+          echo "[+] APK signature verified."
+
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk GlassLauncher.apk
-          gh release create "v1.0.${{ github.run_number }}" GlassLauncher.apk \
+          set -euo pipefail
+
+          APK="app/build/outputs/apk/release/app-release.apk"
+
+          cp "$APK" GlassLauncher.apk
+
+          gh release create "v1.0.${{ github.run_number }}" \
+            GlassLauncher.apk \
             --title "Glass Launcher 1.0.${{ github.run_number }}" \
             --notes "Build ${{ github.run_number }} from commit ${{ github.sha }}" \
             --target "${{ github.sha }}" \
             --latest
+            
